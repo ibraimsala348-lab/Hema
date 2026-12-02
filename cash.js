@@ -4,6 +4,7 @@
 /* =========================================
    SAHABA V3
    Cash Management Engine
+   Corrected Cash & Debt Handling
    ========================================= */
 
 window.Sahaba = window.Sahaba || {};
@@ -25,25 +26,35 @@ window.Sahaba = window.Sahaba || {};
   }
 
   function round(value) {
-    return H.roundMoney(value);
+    return H.roundMoney(Number(value) || 0);
   }
 
   function amount(value) {
     return H.positiveNumber(value, "المبلغ");
   }
 
-  // حساب رصيد الخزنة من سجل الحركات
+  function safeSum(items, callback) {
+    return items.reduce(function (total, item) {
+      const value = Number(callback(item)) || 0;
+      return total + value;
+    }, 0);
+  }
+
+  // =========================================
+  // رصيد الخزينة
+  // =========================================
+
   function getBalance(db) {
     const database = db || getDB();
 
-    const openingCash = H.validNumber(
+    const openingCash = Number(
       database.openingBalances.cash || 0
     );
 
-    const transactions = database.cashTransactions;
+    const transactions = database.cashTransactions || [];
 
     const balance = transactions.reduce(function (total, item) {
-      const value = H.validNumber(item.amount || 0);
+      const value = Number(item.amount) || 0;
 
       if (item.direction === "in") {
         return total + value;
@@ -59,7 +70,10 @@ window.Sahaba = window.Sahaba || {};
     return round(balance);
   }
 
+  // =========================================
   // إضافة حركة نقدية
+  // =========================================
+
   function addMovement(data, db) {
     const database = db || getDB();
 
@@ -74,6 +88,17 @@ window.Sahaba = window.Sahaba || {};
       "وصف الحركة"
     );
 
+    if (!Array.isArray(database.cashTransactions)) {
+      throw new Error("سجل الخزينة غير صالح");
+    }
+
+    if (
+      data.direction === "out" &&
+      getBalance(database) < value
+    ) {
+      throw new Error("رصيد الخزينة غير كافٍ");
+    }
+
     const movement = {
       id: H.createId("CASH"),
       type: H.validText(data.type, "نوع العملية"),
@@ -86,13 +111,6 @@ window.Sahaba = window.Sahaba || {};
       createdAt: H.currentDateTime()
     };
 
-    if (
-      movement.direction === "out" &&
-      getBalance(database) < value
-    ) {
-      throw new Error("رصيد الخزنة غير كافٍ");
-    }
-
     database.cashTransactions.push(movement);
 
     if (!db) {
@@ -102,7 +120,10 @@ window.Sahaba = window.Sahaba || {};
     return movement;
   }
 
-  // إضافة رأس مال جديد
+  // =========================================
+  // إضافة رأس مال
+  // =========================================
+
   function addCapital(value, description) {
     const db = getDB();
 
@@ -118,7 +139,10 @@ window.Sahaba = window.Sahaba || {};
     return movement;
   }
 
-  // سحب شخصي من المشروع
+  // =========================================
+  // سحب شخصي
+  // =========================================
+
   function addPersonalWithdrawal(value, description) {
     const db = getDB();
 
@@ -134,20 +158,24 @@ window.Sahaba = window.Sahaba || {};
     return movement;
   }
 
-  // تسجيل مصروف نقدي
+  // =========================================
+  // المصروفات
+  // =========================================
+
   function addExpense(value, description, category) {
     const db = getDB();
 
     const expenseAmount = amount(value);
 
-    if (getBalance(db) < expenseAmount) {
-      throw new Error("رصيد الخزنة غير كافٍ لدفع المصروف");
-    }
+    const expenseDescription = H.validText(
+      description,
+      "وصف المصروف"
+    );
 
     const expense = {
       id: H.createId("EXP"),
       amount: expenseAmount,
-      description: H.validText(description, "وصف المصروف"),
+      description: expenseDescription,
       category: String(category || "عام"),
       date: H.currentDateTime(),
       createdAt: H.currentDateTime()
@@ -157,7 +185,7 @@ window.Sahaba = window.Sahaba || {};
       type: "expense",
       direction: "out",
       amount: expenseAmount,
-      description: expense.description,
+      description: expenseDescription,
       referenceId: expense.id,
       referenceType: "expense"
     }, db);
@@ -171,7 +199,64 @@ window.Sahaba = window.Sahaba || {};
     return expense;
   }
 
-  // تحصيل مبلغ من عميل
+  // =========================================
+  // حساب مديونية عميل
+  // =========================================
+
+  function getCustomerDebt(customerId, db) {
+    const database = db || getDB();
+
+    const customer = H.findById(
+      database.customers,
+      customerId
+    );
+
+    if (!customer) {
+      throw new Error("العميل غير موجود");
+    }
+
+    const sales = database.sales.filter(function (sale) {
+      return sale.customerId === customerId;
+    });
+
+    const salesTotal = safeSum(
+      sales,
+      sale => sale.total
+    );
+
+    const salesPaid = safeSum(
+      sales,
+      sale => sale.paid
+    );
+
+    const saleIds = new Set(
+      sales.map(sale => sale.id)
+    );
+
+    const returns = safeSum(
+      database.salesReturns.filter(function (item) {
+        return saleIds.has(item.saleId);
+      }),
+      item => item.total
+    );
+
+    const collections = safeSum(
+      database.collections.filter(function (item) {
+        return item.customerId === customerId;
+      }),
+      item => item.amount
+    );
+
+    return round(Math.max(
+      0,
+      salesTotal - salesPaid - returns - collections
+    ));
+  }
+
+  // =========================================
+  // تحصيل من عميل
+  // =========================================
+
   function collectFromCustomer(data) {
     const db = getDB();
 
@@ -185,33 +270,13 @@ window.Sahaba = window.Sahaba || {};
     }
 
     const value = amount(data.amount);
-
-    const customerSales = db.sales.filter(function (sale) {
-      return sale.customerId === customer.id;
-    });
-
-    const salesTotal = customerSales.reduce(function (sum, sale) {
-      return sum + H.validNumber(sale.total || 0);
-    }, 0);
-
-    const salesPaid = customerSales.reduce(function (sum, sale) {
-      return sum + H.validNumber(sale.paid || 0);
-    }, 0);
-
-    const previousCollections = db.collections
-      .filter(function (item) {
-        return item.customerId === customer.id;
-      })
-      .reduce(function (sum, item) {
-        return sum + H.validNumber(item.amount || 0);
-      }, 0);
-
-    const availableDebt = round(
-      salesTotal - salesPaid - previousCollections
-    );
+    const availableDebt = getCustomerDebt(customer.id, db);
 
     if (value > availableDebt) {
-      throw new Error("المبلغ أكبر من المديونية المتاحة");
+      throw new Error(
+        "المبلغ أكبر من مديونية العميل المتبقية: " +
+        availableDebt
+      );
     }
 
     const collection = {
@@ -230,7 +295,8 @@ window.Sahaba = window.Sahaba || {};
       amount: value,
       description: "تحصيل من العميل: " + customer.name,
       referenceId: collection.id,
-      referenceType: "collection"
+      referenceType: "collection",
+      date: collection.date
     }, db);
 
     collection.cashMovementId = movement.id;
@@ -242,7 +308,65 @@ window.Sahaba = window.Sahaba || {};
     return collection;
   }
 
+  // =========================================
+  // حساب مديونية مورد
+  // =========================================
+
+  function getSupplierDebt(supplierId, db) {
+    const database = db || getDB();
+
+    const supplier = H.findById(
+      database.suppliers,
+      supplierId
+    );
+
+    if (!supplier) {
+      throw new Error("المورد غير موجود");
+    }
+
+    const purchases = database.purchases.filter(function (purchase) {
+      return purchase.supplierId === supplierId;
+    });
+
+    const purchasesTotal = safeSum(
+      purchases,
+      item => item.total
+    );
+
+    const purchasesPaid = safeSum(
+      purchases,
+      item => item.paid
+    );
+
+    const purchaseIds = new Set(
+      purchases.map(item => item.id)
+    );
+
+    const returns = safeSum(
+      database.purchaseReturns.filter(function (item) {
+        return purchaseIds.has(item.purchaseId);
+      }),
+      item => item.total
+    );
+
+    const payments = safeSum(
+      database.cashTransactions.filter(function (item) {
+        return item.type === "supplier_payment" &&
+          item.referenceId === supplierId;
+      }),
+      item => item.amount
+    );
+
+    return round(Math.max(
+      0,
+      purchasesTotal - purchasesPaid - returns - payments
+    ));
+  }
+
+  // =========================================
   // دفع مبلغ لمورد
+  // =========================================
+
   function paySupplier(data) {
     const db = getDB();
 
@@ -256,38 +380,13 @@ window.Sahaba = window.Sahaba || {};
     }
 
     const value = amount(data.amount);
-
-    const purchases = db.purchases.filter(function (purchase) {
-      return purchase.supplierId === supplier.id;
-    });
-
-    const purchasesTotal = purchases.reduce(function (sum, item) {
-      return sum + H.validNumber(item.total || 0);
-    }, 0);
-
-    const purchasesPaid = purchases.reduce(function (sum, item) {
-      return sum + H.validNumber(item.paid || 0);
-    }, 0);
-
-    const previousPayments = db.cashTransactions
-      .filter(function (item) {
-        return item.type === "supplier_payment" &&
-          item.referenceId === supplier.id;
-      })
-      .reduce(function (sum, item) {
-        return sum + H.validNumber(item.amount || 0);
-      }, 0);
-
-    const availableDebt = round(
-      purchasesTotal - purchasesPaid - previousPayments
-    );
+    const availableDebt = getSupplierDebt(supplier.id, db);
 
     if (value > availableDebt) {
-      throw new Error("المبلغ أكبر من مديونية المورد");
-    }
-
-    if (getBalance(db) < value) {
-      throw new Error("رصيد الخزنة غير كافٍ");
+      throw new Error(
+        "المبلغ أكبر من مديونية المورد المتبقية: " +
+        availableDebt
+      );
     }
 
     const movement = addMovement({
@@ -304,7 +403,10 @@ window.Sahaba = window.Sahaba || {};
     return movement;
   }
 
-  // تسجيل إيراد نقدي آخر
+  // =========================================
+  // إيراد نقدي آخر
+  // =========================================
+
   function addOtherIncome(value, description) {
     const db = getDB();
 
@@ -320,7 +422,10 @@ window.Sahaba = window.Sahaba || {};
     return movement;
   }
 
-  // سجل النقدية
+  // =========================================
+  // سجل الخزينة
+  // =========================================
+
   function getCashHistory(db) {
     const database = db || getDB();
 
@@ -330,30 +435,27 @@ window.Sahaba = window.Sahaba || {};
     );
   }
 
-  // تقرير الخزنة
+  // =========================================
+  // تقرير الخزينة
+  // =========================================
+
   function getCashReport(db) {
     const database = db || getDB();
 
-    const transactions = database.cashTransactions;
+    const transactions = database.cashTransactions || [];
 
-    const totalIn = round(
-      transactions.reduce(function (sum, item) {
-        return item.direction === "in"
-          ? sum + H.validNumber(item.amount || 0)
-          : sum;
-      }, 0)
-    );
+    const totalIn = round(safeSum(
+      transactions.filter(item => item.direction === "in"),
+      item => item.amount
+    ));
 
-    const totalOut = round(
-      transactions.reduce(function (sum, item) {
-        return item.direction === "out"
-          ? sum + H.validNumber(item.amount || 0)
-          : sum;
-      }, 0)
-    );
+    const totalOut = round(safeSum(
+      transactions.filter(item => item.direction === "out"),
+      item => item.amount
+    ));
 
     return {
-      openingCash: H.validNumber(
+      openingCash: Number(
         database.openingBalances.cash || 0
       ),
       totalIn,
@@ -363,13 +465,19 @@ window.Sahaba = window.Sahaba || {};
     };
   }
 
+  // =========================================
+  // إتاحة وظائف الخزينة
+  // =========================================
+
   window.Sahaba.cash = {
     getBalance,
     addMovement,
     addCapital,
     addPersonalWithdrawal,
     addExpense,
+    getCustomerDebt,
     collectFromCustomer,
+    getSupplierDebt,
     paySupplier,
     addOtherIncome,
     getCashHistory,
