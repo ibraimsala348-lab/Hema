@@ -5,6 +5,7 @@
    SAHABA V3
    Transactions Engine
    Sales - Purchases - Returns
+   Cash Integration
    ========================================= */
 
 window.Sahaba = window.Sahaba || {};
@@ -66,6 +67,19 @@ window.Sahaba = window.Sahaba || {};
     }, 0));
   }
 
+  // تسجيل حركة نقدية مرتبطة بالفاتورة
+  function addCashMovement(db, data) {
+    const cash = window.Sahaba.cash;
+
+    if (!cash || typeof cash.addMovement !== "function") {
+      throw new Error("وحدة الخزينة غير متاحة");
+    }
+
+    if (data.amount <= 0) return;
+
+    cash.addMovement(data, db);
+  }
+
   // إضافة عميل أو مورد
   function addPerson(type, data) {
     const db = getDB();
@@ -103,14 +117,17 @@ window.Sahaba = window.Sahaba || {};
     return addPerson("supplier", data);
   }
 
+  // =========================================
   // تسجيل عملية بيع
+  // =========================================
+
   function addSale(data) {
     const db = getDB();
     const items = normalizeItems(data.items);
 
-    if (data.customerId) {
-      getPerson(db, "customer", data.customerId);
-    }
+    const customer = data.customerId
+      ? getPerson(db, "customer", data.customerId)
+      : null;
 
     const paid = H.validNumber(data.paid || 0, "المدفوع");
 
@@ -118,7 +135,7 @@ window.Sahaba = window.Sahaba || {};
     let total = 0;
     let costTotal = 0;
 
-    // التحقق من جميع المنتجات والكميات قبل تعديل المخزون
+    // التحقق قبل تعديل المخزون
     items.forEach(function (item) {
       const product = H.findById(db.products, item.productId);
 
@@ -154,18 +171,11 @@ window.Sahaba = window.Sahaba || {};
       throw new Error("المبلغ المدفوع أكبر من إجمالي الفاتورة");
     }
 
-    // تعديل المخزون بعد اكتمال التحقق
-    saleItems.forEach(function (item) {
-      I.removeStock(item.productId, item.quantity, db);
-    });
-
     const sale = {
       id: H.createId("SAL"),
       invoiceNumber: "SAL-" + Date.now(),
-      customerId: data.customerId || null,
-      customerName: data.customerId
-        ? getPerson(db, "customer", data.customerId).name
-        : "عميل نقدي",
+      customerId: customer ? customer.id : null,
+      customerName: customer ? customer.name : "عميل نقدي",
       items: saleItems,
       total,
       paid,
@@ -178,14 +188,33 @@ window.Sahaba = window.Sahaba || {};
       createdAt: H.currentDateTime()
     };
 
+    // تعديل المخزون
+    saleItems.forEach(function (item) {
+      I.removeStock(item.productId, item.quantity, db);
+    });
+
     db.sales.push(sale);
+
+    // تسجيل المبلغ المدفوع في الخزينة
+    addCashMovement(db, {
+      type: "sale_payment",
+      direction: "in",
+      amount: paid,
+      description: "تحصيل فاتورة بيع " + sale.invoiceNumber,
+      referenceId: sale.id,
+      referenceType: "sale",
+      date: sale.date
+    });
 
     save(db);
 
     return sale;
   }
 
+  // =========================================
   // تسجيل عملية شراء
+  // =========================================
+
   function addPurchase(data) {
     const db = getDB();
     const items = normalizeItems(data.items);
@@ -203,7 +232,6 @@ window.Sahaba = window.Sahaba || {};
     const paid = H.validNumber(data.paid || 0, "المدفوع");
 
     const purchaseItems = [];
-
     let total = 0;
 
     items.forEach(function (item) {
@@ -232,14 +260,20 @@ window.Sahaba = window.Sahaba || {};
       throw new Error("المدفوع أكبر من إجمالي الفاتورة");
     }
 
-    purchaseItems.forEach(function (item) {
-      I.addStock(
-        item.productId,
-        item.quantity,
-        item.price,
-        db
-      );
-    });
+    // التأكد من كفاية السيولة قبل تسجيل الشراء
+    if (paid > 0) {
+      const cash = window.Sahaba.cash;
+
+      if (!cash || typeof cash.getBalance !== "function") {
+        throw new Error("تعذر التحقق من رصيد الخزينة");
+      }
+
+      const balance = cash.getBalance(db);
+
+      if (paid > balance) {
+        throw new Error("رصيد الخزينة غير كافٍ لسداد المبلغ");
+      }
+    }
 
     const purchase = {
       id: H.createId("PUR"),
@@ -256,14 +290,38 @@ window.Sahaba = window.Sahaba || {};
       createdAt: H.currentDateTime()
     };
 
+    // إضافة المخزون
+    purchaseItems.forEach(function (item) {
+      I.addStock(
+        item.productId,
+        item.quantity,
+        item.price,
+        db
+      );
+    });
+
     db.purchases.push(purchase);
+
+    // تسجيل المبلغ المدفوع في الخزينة
+    addCashMovement(db, {
+      type: "purchase_payment",
+      direction: "out",
+      amount: paid,
+      description: "سداد فاتورة شراء " + purchase.invoiceNumber,
+      referenceId: purchase.id,
+      referenceType: "purchase",
+      date: purchase.date
+    });
 
     save(db);
 
     return purchase;
   }
 
+  // =========================================
   // مرتجع مبيعات
+  // =========================================
+
   function addSalesReturn(data) {
     const db = getDB();
 
@@ -295,7 +353,7 @@ window.Sahaba = window.Sahaba || {};
           item.productId === product.id;
       })
       .reduce(function (sum, item) {
-        return sum + item.quantity;
+        return sum + H.validNumber(item.quantity || 0);
       }, 0);
 
     if (alreadyReturned + qty > originalItem.quantity) {
@@ -332,7 +390,10 @@ window.Sahaba = window.Sahaba || {};
     return returned;
   }
 
+  // =========================================
   // مرتجع مشتريات
+  // =========================================
+
   function addPurchaseReturn(data) {
     const db = getDB();
 
@@ -364,7 +425,7 @@ window.Sahaba = window.Sahaba || {};
           item.productId === product.id;
       })
       .reduce(function (sum, item) {
-        return sum + item.quantity;
+        return sum + H.validNumber(item.quantity || 0);
       }, 0);
 
     if (alreadyReturned + qty > originalItem.quantity) {
