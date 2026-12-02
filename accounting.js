@@ -5,6 +5,7 @@
    SAHABA V3
    Accounting Engine
    Weighted Average Cost
+   Corrected Debt Calculations
    ========================================= */
 
 window.Sahaba = window.Sahaba || {};
@@ -17,216 +18,277 @@ window.Sahaba = window.Sahaba || {};
     throw new Error("يجب تحميل helpers.js قبل accounting.js");
   }
 
-  // تقريب جميع النتائج المالية
-  function round(value) {
-    return H.roundMoney(value);
+  // تحويل القيمة إلى رقم مالي آمن
+  function number(value) {
+    const result = Number(value);
+    return Number.isFinite(result) && result > 0 ? result : 0;
   }
 
-  // التأكد من وجود قاعدة بيانات
+  // تقريب النتائج المالية
+  function round(value) {
+    return H.roundMoney(number(value));
+  }
+
+  // التأكد من قاعدة البيانات
   function getDB(db) {
     const database = db || window.Sahaba.database.load();
+
+    if (!database) {
+      throw new Error("قاعدة البيانات غير متاحة.");
+    }
+
     window.Sahaba.database.validate(database);
+
     return database;
   }
 
-  // الحصول على إجمالي قيمة عناصر العملية
+  // جمع آمن
+  function sum(items, callback) {
+    if (!Array.isArray(items)) return 0;
+
+    return items.reduce(function (total, item) {
+      return total + number(callback(item));
+    }, 0);
+  }
+
+  // إجمالي عناصر الفاتورة
   function calculateItemsTotal(items) {
     if (!Array.isArray(items)) return 0;
 
     return round(items.reduce(function (total, item) {
-      const quantity = H.validNumber(item.quantity, "الكمية");
-      const price = H.validNumber(item.price, "السعر");
-
-      return total + quantity * price;
+      return total +
+        number(item.quantity) *
+        number(item.price);
     }, 0));
   }
 
-  // حساب إجمالي المبيعات
+  // إجمالي المبيعات
   function getGrossSales(db) {
     const database = getDB(db);
 
-    return round(database.sales.reduce(function (total, sale) {
-      return total + H.validNumber(sale.total || 0);
-    }, 0));
+    return round(sum(database.sales, item => item.total));
   }
 
-  // حساب مرتجعات المبيعات
+  // مرتجعات المبيعات
   function getSalesReturns(db) {
     const database = getDB(db);
 
-    return round(database.salesReturns.reduce(function (total, item) {
-      return total + H.validNumber(item.total || 0);
-    }, 0));
+    return round(sum(database.salesReturns, item => item.total));
   }
 
   // صافي المبيعات
   function getNetSales(db) {
-    return round(getGrossSales(db) - getSalesReturns(db));
+    return round(
+      getGrossSales(db) - getSalesReturns(db)
+    );
   }
 
   // إجمالي المشتريات
   function getGrossPurchases(db) {
     const database = getDB(db);
 
-    return round(database.purchases.reduce(function (total, purchase) {
-      return total + H.validNumber(purchase.total || 0);
-    }, 0));
+    return round(sum(database.purchases, item => item.total));
   }
 
   // مرتجعات المشتريات
   function getPurchaseReturns(db) {
     const database = getDB(db);
 
-    return round(database.purchaseReturns.reduce(function (total, item) {
-      return total + H.validNumber(item.total || 0);
-    }, 0));
+    return round(sum(database.purchaseReturns, item => item.total));
   }
 
-  // تكلفة البضاعة المباعة
+  // تكلفة البضاعة المباعة بعد خصم تكلفة المرتجعات
   function getCostOfGoodsSold(db) {
     const database = getDB(db);
 
-    const salesCost = database.sales.reduce(function (total, sale) {
-      return total + H.validNumber(sale.costTotal || 0);
-    }, 0);
+    const salesCost = sum(
+      database.sales,
+      item => item.costTotal
+    );
 
-    const returnedCost = database.salesReturns.reduce(function (total, item) {
-      return total + H.validNumber(item.costTotal || 0);
-    }, 0);
+    const returnedCost = sum(
+      database.salesReturns,
+      item => item.costTotal
+    );
 
-    return round(salesCost - returnedCost);
+    return round(Math.max(0, salesCost - returnedCost));
   }
 
-  // المصروفات التشغيلية
+  // المصروفات
   function getExpenses(db) {
     const database = getDB(db);
 
-    return round(database.expenses.reduce(function (total, expense) {
-      return total + H.validNumber(expense.amount || 0);
-    }, 0));
+    return round(sum(
+      database.expenses,
+      item => item.amount
+    ));
   }
 
   // مجمل الربح
   function getGrossProfit(db) {
-    return round(getNetSales(db) - getCostOfGoodsSold(db));
+    return round(
+      getNetSales(db) - getCostOfGoodsSold(db)
+    );
   }
 
   // صافي الربح
   function getNetProfit(db) {
-    return round(getGrossProfit(db) - getExpenses(db));
+    return round(
+      getGrossProfit(db) - getExpenses(db)
+    );
   }
 
-  // إجمالي المبالغ المحصلة من العملاء
+  // تحصيلات العملاء اللاحقة
   function getCollections(db) {
     const database = getDB(db);
 
-    return round(database.collections.reduce(function (total, item) {
-      return total + H.validNumber(item.amount || 0);
-    }, 0));
+    return round(sum(
+      database.collections,
+      item => item.amount
+    ));
   }
 
-  // إجمالي النقدية الداخلة من المبيعات المدفوعة مباشرة
+  // المدفوع وقت تسجيل فواتير البيع
   function getDirectSalePayments(db) {
     const database = getDB(db);
 
-    return round(database.sales.reduce(function (total, sale) {
-      return total + H.validNumber(sale.paid || 0);
-    }, 0));
+    return round(sum(
+      database.sales,
+      item => item.paid
+    ));
   }
 
-  // إجمالي مدفوعات المشتريات
+  // المدفوع وقت تسجيل فواتير الشراء
   function getPurchasePayments(db) {
     const database = getDB(db);
 
-    return round(database.purchases.reduce(function (total, purchase) {
-      return total + H.validNumber(purchase.paid || 0);
-    }, 0));
+    return round(sum(
+      database.purchases,
+      item => item.paid
+    ));
   }
 
-  // إجمالي المبالغ المدفوعة للموردين
+  // المدفوعات اللاحقة للموردين
   function getSupplierPayments(db) {
     const database = getDB(db);
 
-    return round(database.cashTransactions.reduce(function (total, item) {
-      if (item.type !== "supplier_payment") return total;
-      return total + H.validNumber(item.amount || 0);
-    }, 0));
+    return round(sum(
+      database.cashTransactions.filter(function (item) {
+        return item.type === "supplier_payment";
+      }),
+      item => item.amount
+    ));
   }
 
-  // ديون العملاء
+  /*
+   * ديون العملاء:
+   * مديونية الفواتير بعد الدفعة الأولى
+   * ناقص التحصيلات اللاحقة
+   * ناقص مرتجعات المبيعات
+   *
+   * لا يتم تعديل sale.paid عند تسجيل التحصيلات.
+   */
+
   function getCustomerDebts(db) {
     const database = getDB(db);
 
-    const salesDebts = database.sales.reduce(function (total, sale) {
-      return total + Math.max(
-        0,
-        H.validNumber(sale.total || 0) -
-        H.validNumber(sale.paid || 0)
-      );
-    }, 0);
+    const invoiceDebts = sum(
+      database.sales,
+      function (sale) {
+        return Math.max(
+          0,
+          number(sale.total) - number(sale.paid)
+        );
+      }
+    );
 
-    const collections = database.collections.reduce(function (total, item) {
-      return total + H.validNumber(item.amount || 0);
-    }, 0);
+    const collections = sum(
+      database.collections,
+      item => item.amount
+    );
 
-    const returns = database.salesReturns.reduce(function (total, item) {
-      return total + H.validNumber(item.total || 0);
-    }, 0);
+    const returns = sum(
+      database.salesReturns,
+      item => item.total
+    );
 
-    return round(Math.max(0, salesDebts - collections - returns));
+    return round(Math.max(
+      0,
+      invoiceDebts - collections - returns
+    ));
   }
 
-  // ديون الموردين
+  /*
+   * ديون الموردين:
+   * مديونية فواتير الشراء بعد الدفعة الأولى
+   * ناقص المدفوعات اللاحقة
+   * ناقص مرتجعات المشتريات
+   *
+   * لا يتم تعديل purchase.paid عند تسجيل
+   * المدفوعات اللاحقة للموردين.
+   */
+
   function getSupplierDebts(db) {
     const database = getDB(db);
 
-    const purchasesDebts = database.purchases.reduce(function (total, item) {
-      return total + Math.max(
-        0,
-        H.validNumber(item.total || 0) -
-        H.validNumber(item.paid || 0)
-      );
-    }, 0);
+    const invoiceDebts = sum(
+      database.purchases,
+      function (purchase) {
+        return Math.max(
+          0,
+          number(purchase.total) - number(purchase.paid)
+        );
+      }
+    );
 
-    const payments = database.cashTransactions.reduce(function (total, item) {
-      if (item.type !== "supplier_payment") return total;
-      return total + H.validNumber(item.amount || 0);
-    }, 0);
+    const payments = sum(
+      database.cashTransactions.filter(function (item) {
+        return item.type === "supplier_payment";
+      }),
+      item => item.amount
+    );
 
-    const returns = database.purchaseReturns.reduce(function (total, item) {
-      return total + H.validNumber(item.total || 0);
-    }, 0);
+    const returns = sum(
+      database.purchaseReturns,
+      item => item.total
+    );
 
-    return round(Math.max(0, purchasesDebts - payments - returns));
+    return round(Math.max(
+      0,
+      invoiceDebts - payments - returns
+    ));
   }
 
-  // تكلفة المخزون الحالية
+  // قيمة المخزون بسعر التكلفة
   function getInventoryValue(db) {
     const database = getDB(db);
 
-    return round(database.products.reduce(function (total, product) {
-      const quantity = H.validNumber(product.stock || 0);
-      const cost = H.validNumber(product.averageCost || 0);
-
-      return total + quantity * cost;
-    }, 0));
+    return round(sum(
+      database.products,
+      function (product) {
+        return number(product.stock) *
+          number(product.averageCost);
+      }
+    ));
   }
 
-  // إجمالي عدد الوحدات في المخزون
+  // إجمالي الوحدات الموجودة بالمخزون
   function getInventoryQuantity(db) {
     const database = getDB(db);
 
-    return round(database.products.reduce(function (total, product) {
-      return total + H.validNumber(product.stock || 0);
-    }, 0));
+    return round(sum(
+      database.products,
+      item => item.stock
+    ));
   }
 
-  // رأس المال الافتتاحي المسجل
+  // رأس المال الافتتاحي
   function getOpeningCapital(db) {
     const database = getDB(db);
 
-    return H.validNumber(
-      database.openingBalances.capital || 0
+    return number(
+      database.openingBalances &&
+      database.openingBalances.capital
     );
   }
 
@@ -234,19 +296,25 @@ window.Sahaba = window.Sahaba || {};
   function getPersonalWithdrawals(db) {
     const database = getDB(db);
 
-    return round(database.cashTransactions.reduce(function (total, item) {
-      if (item.type !== "personal_withdrawal") return total;
-      return total + H.validNumber(item.amount || 0);
-    }, 0));
+    return round(sum(
+      database.cashTransactions.filter(function (item) {
+        return item.type === "personal_withdrawal";
+      }),
+      item => item.amount
+    ));
   }
 
-  // ملخص مالي شامل
+  // ملخص الحسابات الشامل
   function getFinancialSummary(db) {
     const database = getDB(db);
 
     const grossSales = getGrossSales(database);
     const salesReturns = getSalesReturns(database);
     const netSales = getNetSales(database);
+
+    const grossPurchases = getGrossPurchases(database);
+    const purchaseReturns = getPurchaseReturns(database);
+
     const costOfGoodsSold = getCostOfGoodsSold(database);
     const grossProfit = getGrossProfit(database);
     const expenses = getExpenses(database);
@@ -256,13 +324,20 @@ window.Sahaba = window.Sahaba || {};
       grossSales,
       salesReturns,
       netSales,
+
+      grossPurchases,
+      purchaseReturns,
+
       costOfGoodsSold,
       grossProfit,
       expenses,
       netProfit,
 
-      grossPurchases: getGrossPurchases(database),
-      purchaseReturns: getPurchaseReturns(database),
+      directSalePayments: getDirectSalePayments(database),
+      collections: getCollections(database),
+
+      purchasePayments: getPurchasePayments(database),
+      supplierPayments: getSupplierPayments(database),
 
       inventoryValue: getInventoryValue(database),
       inventoryQuantity: getInventoryQuantity(database),
@@ -277,6 +352,7 @@ window.Sahaba = window.Sahaba || {};
 
   // إتاحة المحرك لباقي ملفات البرنامج
   window.Sahaba.accounting = {
+
     calculateItemsTotal,
 
     getGrossSales,
