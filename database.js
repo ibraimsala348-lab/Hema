@@ -2,46 +2,53 @@
 "use strict";
 
 /* =========================================
-   SAHABA V3
+   SAHABA V4
    Database Engine
-   Version: 3.0
+   Safe Migration V3 -> V4
    ========================================= */
 
 window.Sahaba = window.Sahaba || {};
 
 (function () {
-  const DB_KEY = "SAHABA_V3_DATABASE";
-  const DB_VERSION = 3;
 
+  const DB_KEY = "SAHABA_V3_DATABASE";
+  const DB_VERSION = 4;
+
+  // =========================================
   // إنشاء قاعدة بيانات جديدة
+  // =========================================
+
   function createDatabase() {
+
     return {
       version: DB_VERSION,
+
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
 
-      // البيانات الأساسية
       products: [],
       customers: [],
       suppliers: [],
 
-      // العمليات التجارية
       sales: [],
       purchases: [],
+
       salesReturns: [],
       purchaseReturns: [],
 
-      // المصروفات والتحصيلات
       expenses: [],
       collections: [],
 
-      // حركة النقدية
       cashTransactions: [],
 
-      // حركة المخزون
       inventoryAdjustments: [],
 
-      // الأرصدة الافتتاحية
+      // أرصدة العملاء الدائنة
+      customerCredits: [],
+
+      // أرصدة الموردين الدائنة
+      supplierCredits: [],
+
       openingBalances: {
         cash: 0,
         capital: 0,
@@ -50,7 +57,6 @@ window.Sahaba = window.Sahaba || {};
         inventory: 0
       },
 
-      // إعدادات البرنامج
       settings: {
         businessName: "SAHABA",
         currency: "EGP",
@@ -59,12 +65,51 @@ window.Sahaba = window.Sahaba || {};
         lowStockLimit: 5
       }
     };
+
   }
 
-  // التأكد من سلامة شكل البيانات
+  // =========================================
+  // أدوات التحقق
+  // =========================================
+
+  function isObject(value) {
+
+    return (
+      value !== null &&
+      typeof value === "object" &&
+      !Array.isArray(value)
+    );
+
+  }
+
+  function ensureArray(db, key) {
+
+    if (!Array.isArray(db[key])) {
+      db[key] = [];
+    }
+
+  }
+
+  function ensureNumber(object, key) {
+
+    const value = Number(object[key]);
+
+    if (!Number.isFinite(value) || value < 0) {
+      object[key] = 0;
+    } else {
+      object[key] = value;
+    }
+
+  }
+
+  // =========================================
+  // التحقق من قاعدة البيانات
+  // =========================================
+
   function validateDatabase(db) {
-    if (!db || typeof db !== "object" || Array.isArray(db)) {
-      throw new Error("بيانات قاعدة البيانات غير صحيحة");
+
+    if (!isObject(db)) {
+      throw new Error("قاعدة البيانات غير صالحة.");
     }
 
     const requiredArrays = [
@@ -78,156 +123,348 @@ window.Sahaba = window.Sahaba || {};
       "expenses",
       "collections",
       "cashTransactions",
-      "inventoryAdjustments"
+      "inventoryAdjustments",
+      "customerCredits",
+      "supplierCredits"
     ];
 
     requiredArrays.forEach(function (key) {
+
       if (!Array.isArray(db[key])) {
-        throw new Error("يوجد خطأ في قسم: " + key);
-      }
-    });
-
-    if (
-      !db.openingBalances ||
-      typeof db.openingBalances !== "object"
-    ) {
-      throw new Error("بيانات الأرصدة الافتتاحية غير صحيحة");
-    }
-
-    if (
-      !db.settings ||
-      typeof db.settings !== "object"
-    ) {
-      throw new Error("إعدادات البرنامج غير صحيحة");
-    }
-
-    return true;
-  }
-
-  // قراءة قاعدة البيانات
-  function loadDatabase() {
-    try {
-      const raw = localStorage.getItem(DB_KEY);
-
-      // أول تشغيل
-      if (!raw) {
-        const freshDB = createDatabase();
-        saveDatabase(freshDB);
-        return freshDB;
-      }
-
-      const db = JSON.parse(raw);
-
-      validateDatabase(db);
-
-      // التأكد من توافق الإصدار
-      if (db.version !== DB_VERSION) {
         throw new Error(
-          "إصدار قاعدة البيانات غير متوافق. احتفظ بنسخة احتياطية قبل التحديث."
+          "بيانات غير صالحة داخل: " + key
         );
       }
+
+    });
+
+    if (!isObject(db.openingBalances)) {
+      throw new Error("الأرصدة الافتتاحية غير صالحة.");
+    }
+
+    if (!isObject(db.settings)) {
+      throw new Error("إعدادات البرنامج غير صالحة.");
+    }
+
+    const balanceKeys = [
+      "cash",
+      "capital",
+      "customers",
+      "suppliers",
+      "inventory"
+    ];
+
+    balanceKeys.forEach(function (key) {
+      ensureNumber(db.openingBalances, key);
+    });
+
+    return true;
+
+  }
+
+  // =========================================
+  // ترقية قاعدة البيانات
+  // =========================================
+
+  function migrateDatabase(oldDB) {
+
+    if (!isObject(oldDB)) {
+      throw new Error("لا يمكن ترقية قاعدة البيانات.");
+    }
+
+    const version = Number(oldDB.version || 3);
+
+    if (version > DB_VERSION) {
+      throw new Error(
+        "قاعدة البيانات أحدث من إصدار البرنامج الحالي."
+      );
+    }
+
+    if (version < 3) {
+      throw new Error(
+        "إصدار قاعدة البيانات قديم وغير مدعوم."
+      );
+    }
+
+    // نسخة مستقلة حتى لا نعدل البيانات الأصلية أثناء الفحص
+    const db = JSON.parse(JSON.stringify(oldDB));
+
+    // ضمان وجود جميع المصفوفات القديمة
+    [
+      "products",
+      "customers",
+      "suppliers",
+      "sales",
+      "purchases",
+      "salesReturns",
+      "purchaseReturns",
+      "expenses",
+      "collections",
+      "cashTransactions",
+      "inventoryAdjustments"
+    ].forEach(function (key) {
+      ensureArray(db, key);
+    });
+
+    // إضافة سجلات الأرصدة الدائنة
+    ensureArray(db, "customerCredits");
+    ensureArray(db, "supplierCredits");
+
+    // ضمان وجود الأرصدة الافتتاحية
+    if (!isObject(db.openingBalances)) {
+      db.openingBalances = {};
+    }
+
+    const balanceDefaults = {
+      cash: 0,
+      capital: 0,
+      customers: 0,
+      suppliers: 0,
+      inventory: 0
+    };
+
+    Object.keys(balanceDefaults).forEach(function (key) {
+
+      if (
+        db.openingBalances[key] === undefined ||
+        db.openingBalances[key] === null
+      ) {
+        db.openingBalances[key] = balanceDefaults[key];
+      }
+
+    });
+
+    // ضمان وجود الإعدادات
+    if (!isObject(db.settings)) {
+      db.settings = {};
+    }
+
+    const settingsDefaults = {
+      businessName: "SAHABA",
+      currency: "EGP",
+      language: "ar",
+      theme: "dark",
+      lowStockLimit: 5
+    };
+
+    Object.keys(settingsDefaults).forEach(function (key) {
+
+      if (db.settings[key] === undefined) {
+        db.settings[key] = settingsDefaults[key];
+      }
+
+    });
+
+    // تحديث الإصدار بعد اكتمال الترقية
+    db.version = DB_VERSION;
+    db.updatedAt = new Date().toISOString();
+
+    validateDatabase(db);
+
+    return db;
+
+  }
+
+  // =========================================
+  // تحميل قاعدة البيانات
+  // =========================================
+
+  function loadDatabase() {
+
+    try {
+
+      const raw = localStorage.getItem(DB_KEY);
+
+      if (!raw) {
+
+        const freshDB = createDatabase();
+
+        saveDatabase(freshDB);
+
+        return freshDB;
+
+      }
+
+      let db;
+
+      try {
+        db = JSON.parse(raw);
+      } catch (error) {
+        throw new Error(
+          "تعذر قراءة قاعدة البيانات المحفوظة."
+        );
+      }
+
+      const version = Number(db.version || 3);
+
+      if (version < DB_VERSION) {
+
+        const migratedDB = migrateDatabase(db);
+
+        // لا نحفظ الترقية إلا بعد نجاح التحقق
+        saveDatabase(migratedDB);
+
+        return migratedDB;
+
+      }
+
+      if (version > DB_VERSION) {
+        throw new Error(
+          "إصدار قاعدة البيانات أحدث من البرنامج."
+        );
+      }
+
+      validateDatabase(db);
 
       return db;
 
     } catch (error) {
-      console.error("SAHABA Database Error:", error);
+
+      console.error("Database load error:", error);
+
       throw error;
+
     }
+
   }
 
+  // =========================================
   // حفظ قاعدة البيانات
+  // =========================================
+
   function saveDatabase(db) {
+
+    if (!isObject(db)) {
+      throw new Error("لا يمكن حفظ بيانات غير صالحة.");
+    }
+
+    validateDatabase(db);
+
+    db.version = DB_VERSION;
+    db.updatedAt = new Date().toISOString();
+
+    const content = JSON.stringify(db);
+
     try {
-      validateDatabase(db);
 
-      const dataToSave = {
-        ...db,
-        version: DB_VERSION,
-        updatedAt: new Date().toISOString()
-      };
-
-      const serialized = JSON.stringify(dataToSave);
-
-      localStorage.setItem(DB_KEY, serialized);
-
-      return true;
+      localStorage.setItem(DB_KEY, content);
 
     } catch (error) {
-      console.error("SAHABA Save Error:", error);
 
-      if (error && error.name === "QuotaExceededError") {
-        throw new Error(
-          "مساحة التخزين ممتلئة. صدّر نسخة احتياطية قبل المتابعة."
-        );
-      }
+      console.error("Database save error:", error);
 
       throw new Error(
-        "تعذر حفظ البيانات: " + error.message
+        "تعذر حفظ البيانات. قد تكون مساحة التخزين ممتلئة."
       );
+
     }
+
+    return true;
+
   }
 
-  // إنشاء نسخة احتياطية نصية
+  // =========================================
+  // تصدير البيانات
+  // =========================================
+
   function exportDatabase() {
+
     const db = loadDatabase();
 
     return JSON.stringify(db, null, 2);
+
   }
 
-  // استيراد نسخة احتياطية
-  function importDatabase(jsonText) {
-    let importedDB;
+  // =========================================
+  // استيراد البيانات
+  // =========================================
 
-    try {
-      importedDB = JSON.parse(jsonText);
-    } catch (error) {
-      throw new Error("ملف النسخة الاحتياطية غير صالح");
+  function importDatabase(data) {
+
+    if (!isObject(data)) {
+      throw new Error("ملف البيانات غير صالح.");
     }
 
-    validateDatabase(importedDB);
-
-    if (importedDB.version !== DB_VERSION) {
-      throw new Error(
-        "إصدار النسخة الاحتياطية غير متوافق مع إصدار البرنامج"
-      );
-    }
+    const importedDB = migrateDatabase(data);
 
     saveDatabase(importedDB);
 
     return true;
+
   }
 
-  // حذف قاعدة البيانات وإعادة إنشائها
+  // =========================================
+  // إعادة ضبط قاعدة البيانات
+  // لا تستخدم إلا بطلب صريح
+  // =========================================
+
   function resetDatabase() {
+
     const freshDB = createDatabase();
+
     saveDatabase(freshDB);
+
     return freshDB;
+
   }
 
-  // فحص توفر التخزين
+  // =========================================
+  // فحص مساحة التخزين
+  // =========================================
+
   function checkStorage() {
+
     try {
+
       const testKey = DB_KEY + "_TEST";
-      localStorage.setItem(testKey, "OK");
+
+      localStorage.setItem(testKey, "test");
       localStorage.removeItem(testKey);
-      return true;
+
+      return {
+        available: true,
+        message: "التخزين متاح."
+      };
+
     } catch (error) {
-      return false;
+
+      return {
+        available: false,
+        message: "مساحة التخزين غير متاحة."
+      };
+
     }
+
   }
 
-  // إتاحة الوظائف لباقي ملفات التطبيق
+  // =========================================
+  // واجهة قاعدة البيانات
+  // =========================================
+
   window.Sahaba.database = {
+
     key: DB_KEY,
+
     version: DB_VERSION,
+
     create: createDatabase,
+
     validate: validateDatabase,
+
+    migrate: migrateDatabase,
+
     load: loadDatabase,
+
     save: saveDatabase,
+
     export: exportDatabase,
+
     import: importDatabase,
+
     reset: resetDatabase,
+
     checkStorage: checkStorage
+
   };
 
 })();
