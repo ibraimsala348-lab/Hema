@@ -3,18 +3,17 @@
 
 /* =========================================
    SAHABA V3
-   Pages Module
+   Pages Module - Fixed Navigation
    ========================================= */
 
 (function () {
   window.Sahaba = window.Sahaba || {};
 
-  const helpers = window.Sahaba.helpers;
   const database = window.Sahaba.database;
 
   const pageDefinitions = {
     products: {
-      title: "المنتجات",
+      title: "المنتجات والمخزون",
       description: "إدارة المنتجات والأسعار والمخزون",
       target: "productsContent"
     },
@@ -39,7 +38,7 @@
       target: "suppliersContent"
     },
     cash: {
-      title: "الخزينة",
+      title: "الخزينة والسيولة",
       description: "متابعة السيولة وحركة الأموال",
       target: "cashContent"
     },
@@ -49,22 +48,22 @@
       target: "expensesContent"
     },
     accounting: {
-      title: "الحسابات",
+      title: "الحسابات والأرباح",
       description: "عرض الملخصات والحسابات المالية",
       target: "accountingContent"
     },
     reports: {
-      title: "التقارير",
+      title: "التقارير والتحليلات",
       description: "تقارير المبيعات والأرباح والمخزون",
       target: "reportsContent"
     },
     inventory: {
-      title: "إدارة المخزون",
+      title: "الجرد والتسويات",
       description: "متابعة الكميات والجرد والتسويات",
       target: "inventoryContent"
     },
     returns: {
-      title: "المرتجعات",
+      title: "المرتجعات والتالف",
       description: "إدارة مرتجعات البيع والشراء",
       target: "returnsContent"
     },
@@ -101,13 +100,17 @@
   function createEmptyState(message) {
     const container = createElement("div", "empty-state");
 
-    const icon = createElement("div", "empty-state-icon", "◇");
-    const title = createElement("h3", "", "لا توجد بيانات بعد");
-    const description = createElement("p", "", message);
+    container.appendChild(
+      createElement("div", "empty-state-icon", "◇")
+    );
 
-    container.appendChild(icon);
-    container.appendChild(title);
-    container.appendChild(description);
+    container.appendChild(
+      createElement("h3", "", "لا توجد بيانات بعد")
+    );
+
+    container.appendChild(
+      createElement("p", "", message)
+    );
 
     return container;
   }
@@ -116,6 +119,7 @@
     const header = createElement("div", "section-header");
 
     const info = createElement("div", "section-header-info");
+
     info.appendChild(createElement("h2", "", title));
     info.appendChild(createElement("p", "", description));
 
@@ -127,7 +131,9 @@
   function createPanel(title, description) {
     const panel = createElement("section", "panel");
 
-    panel.appendChild(createElement("h3", "panel-title", title));
+    panel.appendChild(
+      createElement("h3", "panel-title", title)
+    );
 
     if (description) {
       panel.appendChild(
@@ -138,7 +144,7 @@
     return panel;
   }
 
-  function renderGenericPage(key, db) {
+  function renderGenericPage(key) {
     const definition = pageDefinitions[key];
 
     if (!definition) return false;
@@ -150,7 +156,10 @@
     target.innerHTML = "";
 
     target.appendChild(
-      createPageHeader(definition.title, definition.description)
+      createPageHeader(
+        definition.title,
+        definition.description
+      )
     );
 
     const panel = createPanel(
@@ -159,7 +168,9 @@
     );
 
     panel.appendChild(
-      createEmptyState("لم يتم تسجيل بيانات في هذه الصفحة بعد.")
+      createEmptyState(
+        "لم يتم تسجيل بيانات في هذه الصفحة بعد."
+      )
     );
 
     target.appendChild(panel);
@@ -168,16 +179,25 @@
   }
 
   function renderAll(db) {
-    db = db || database.load();
+    if (!db && database && typeof database.load === "function") {
+      db = database.load();
+    }
 
     Object.keys(pageDefinitions).forEach(function (key) {
-      renderGenericPage(key, db);
+      renderGenericPage(key);
     });
 
     return true;
   }
 
   function showPage(pageKey) {
+    const targetPage = getElement(pageKey);
+
+    if (!targetPage) {
+      console.error("SAHABA: Page not found:", pageKey);
+      return false;
+    }
+
     const allPages = document.querySelectorAll(".page");
     const allLinks = document.querySelectorAll("[data-page]");
 
@@ -189,14 +209,11 @@
       link.classList.remove("active");
     });
 
-    const targetPage = getElement(pageKey + "Page");
+    targetPage.classList.add("active");
+
     const activeLink = document.querySelector(
       '[data-page="' + pageKey + '"]'
     );
-
-    if (targetPage) {
-      targetPage.classList.add("active");
-    }
 
     if (activeLink) {
       activeLink.classList.add("active");
@@ -204,15 +221,15 @@
 
     const definition = pageDefinitions[pageKey];
 
-    if (definition) {
-      const title = getElement("pageTitle");
+    const title = getElement("pageTitle");
 
-      if (title) {
-        title.textContent = definition.title;
-      }
+    if (title) {
+      title.textContent = definition
+        ? definition.title
+        : "لوحة التحكم";
     }
 
-    return Boolean(targetPage);
+    return true;
   }
 
   window.Sahaba.pages = {
