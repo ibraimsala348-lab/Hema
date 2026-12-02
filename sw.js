@@ -3,10 +3,10 @@
 
 /* =========================================
    SAHABA V3
-   Service Worker
+   Service Worker - Improved
    ========================================= */
 
-const CACHE_NAME = "sahaba-v3-cache";
+const CACHE_NAME = "sahaba-v3-cache-2";
 
 const APP_FILES = [
   "./",
@@ -28,7 +28,9 @@ const APP_FILES = [
   "./icon.svg"
 ];
 
-/* Install */
+/* =========================================
+   INSTALL
+   ========================================= */
 
 self.addEventListener("install", function (event) {
   event.waitUntil(
@@ -42,7 +44,9 @@ self.addEventListener("install", function (event) {
   );
 });
 
-/* Activate */
+/* =========================================
+   ACTIVATE
+   ========================================= */
 
 self.addEventListener("activate", function (event) {
   event.waitUntil(
@@ -50,7 +54,10 @@ self.addEventListener("activate", function (event) {
       .then(function (cacheNames) {
         return Promise.all(
           cacheNames.map(function (cacheName) {
-            if (cacheName !== CACHE_NAME) {
+            if (
+              cacheName.startsWith("sahaba-v3-cache") &&
+              cacheName !== CACHE_NAME
+            ) {
               return caches.delete(cacheName);
             }
           })
@@ -62,38 +69,67 @@ self.addEventListener("activate", function (event) {
   );
 });
 
-/* Fetch */
+/* =========================================
+   FETCH
+   ========================================= */
 
 self.addEventListener("fetch", function (event) {
-  if (event.request.method !== "GET") {
+  const request = event.request;
+
+  if (request.method !== "GET") {
     return;
   }
 
-  const requestURL = new URL(event.request.url);
+  const requestURL = new URL(request.url);
 
   if (requestURL.origin !== self.location.origin) {
     return;
   }
 
+  // صفحات التطبيق: حاول الاتصال بالإنترنت أولاً
+  if (request.mode === "navigate") {
+    event.respondWith(
+      fetch(request)
+        .then(function (response) {
+          if (response && response.ok) {
+            const copy = response.clone();
+
+            caches.open(CACHE_NAME)
+              .then(function (cache) {
+                cache.put("./index.html", copy);
+              });
+          }
+
+          return response;
+        })
+        .catch(function () {
+          return caches.match("./index.html");
+        })
+    );
+
+    return;
+  }
+
+  // ملفات التطبيق: الكاش أولاً
   event.respondWith(
-    caches.match(event.request)
+    caches.match(request)
       .then(function (cachedResponse) {
         if (cachedResponse) {
           return cachedResponse;
         }
 
-        return fetch(event.request)
+        return fetch(request)
           .then(function (response) {
             if (
               response &&
-              response.status === 200 &&
+              response.ok &&
               response.type === "basic"
             ) {
-              const responseClone = response.clone();
+              const copy = response.clone();
 
               caches.open(CACHE_NAME)
                 .then(function (cache) {
-                  cache.put(event.request, responseClone);
+                  cache.put(request, copy);
                 });
             }
 
