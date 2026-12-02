@@ -3,7 +3,7 @@
 
 /* =========================================
    SAHABA V3
-   Main Application Controller
+   Main Application Controller - FIXED
    ========================================= */
 
 (function () {
@@ -14,6 +14,24 @@
   const pages = window.Sahaba.pages;
 
   let currentPage = "dashboard";
+  let initialized = false;
+
+  const pageTitles = {
+    dashboard: "لوحة التحكم",
+    products: "المنتجات والمخزون",
+    sales: "المبيعات",
+    purchases: "المشتريات",
+    customers: "العملاء",
+    suppliers: "الموردون",
+    cash: "الخزينة والسيولة",
+    expenses: "المصروفات",
+    accounting: "الحسابات والأرباح",
+    reports: "التقارير والتحليلات",
+    inventory: "الجرد والتسويات",
+    returns: "المرتجعات والتالف",
+    backup: "النسخ الاحتياطي",
+    settings: "الإعدادات"
+  };
 
   function notify(message, type) {
     const area = document.getElementById("notificationArea");
@@ -24,17 +42,14 @@
     }
 
     const notification = document.createElement("div");
-
-    notification.className =
-      "notification " + (type || "info");
-
+    notification.className = "notification " + (type || "info");
     notification.textContent = message;
 
     area.appendChild(notification);
 
-    window.setTimeout(function () {
+    requestAnimationFrame(function () {
       notification.classList.add("show");
-    }, 10);
+    });
 
     window.setTimeout(function () {
       notification.classList.remove("show");
@@ -42,20 +57,7 @@
       window.setTimeout(function () {
         notification.remove();
       }, 300);
-
     }, 3000);
-  }
-
-  function loadDatabase() {
-    try {
-      return database.load();
-    } catch (error) {
-      console.error("Database loading error:", error);
-
-      notify("حدث خطأ أثناء تحميل البيانات.", "error");
-
-      return null;
-    }
   }
 
   function updateDate() {
@@ -71,55 +73,66 @@
     });
   }
 
-  function refreshDashboard() {
-    if (!dashboard || typeof dashboard.render !== "function") {
-      return;
+  function loadDatabase() {
+    try {
+      if (!database || typeof database.load !== "function") {
+        throw new Error("Database module is unavailable.");
+      }
+
+      return database.load();
+
+    } catch (error) {
+      console.error("SAHABA Database Error:", error);
+      notify("تعذر تحميل البيانات. التنقل بين الصفحات سيظل متاحًا.", "error");
+      return null;
     }
-
-    dashboard.render();
-  }
-
-  function refreshPages() {
-    if (!pages || typeof pages.renderAll !== "function") {
-      return;
-    }
-
-    pages.renderAll();
   }
 
   function navigateTo(pageKey) {
-    if (pageKey === "dashboard") {
-      currentPage = "dashboard";
+    const targetPage = document.getElementById(pageKey);
 
-      if (pages) {
-        pages.showPage("dashboard");
-      }
-
-      refreshDashboard();
-      closeSidebar();
-
-      return;
+    if (!targetPage || !pageTitles[pageKey]) {
+      notify("الصفحة المطلوبة غير موجودة.", "error");
+      return false;
     }
 
-    if (!pages || !pages.definitions[pageKey]) {
-      notify("الصفحة المطلوبة غير موجودة.", "error");
-      return;
+    document.querySelectorAll(".page").forEach(function (page) {
+      page.classList.remove("active");
+    });
+
+    document.querySelectorAll("[data-page]").forEach(function (link) {
+      link.classList.remove("active");
+    });
+
+    targetPage.classList.add("active");
+
+    const activeLink = document.querySelector(
+      '[data-page="' + pageKey + '"]'
+    );
+
+    if (activeLink) {
+      activeLink.classList.add("active");
+    }
+
+    const title = document.getElementById("pageTitle");
+
+    if (title) {
+      title.textContent = pageTitles[pageKey];
     }
 
     currentPage = pageKey;
 
-    pages.showPage(pageKey);
-
     closeSidebar();
+
+    return true;
   }
 
   function setupNavigation() {
-    const links = document.querySelectorAll("[data-page]");
+    document.querySelectorAll("[data-page]").forEach(function (link) {
+      link.addEventListener("click", function (event) {
+        event.preventDefault();
 
-    links.forEach(function (link) {
-      link.addEventListener("click", function () {
         const pageKey = link.getAttribute("data-page");
-
         navigateTo(pageKey);
       });
     });
@@ -162,27 +175,49 @@
     });
   }
 
+  function refreshPages(db) {
+    try {
+      if (pages && typeof pages.renderAll === "function" && db) {
+        pages.renderAll(db);
+      }
+    } catch (error) {
+      console.error("SAHABA Pages Error:", error);
+    }
+  }
+
+  function refreshDashboard(db) {
+    try {
+      if (dashboard && typeof dashboard.render === "function") {
+        dashboard.render(db);
+      }
+    } catch (error) {
+      console.error("SAHABA Dashboard Error:", error);
+    }
+  }
+
   function setupApp() {
-    const db = loadDatabase();
+    if (initialized) return;
 
-    if (!db) return;
+    initialized = true;
 
+    // ربط الأزرار أولًا قبل تحميل قاعدة البيانات
     updateDate();
-
-    refreshPages();
-    refreshDashboard();
-
     setupNavigation();
     setupSidebar();
     setupGlobalEvents();
 
+    // فتح لوحة التحكم
     navigateTo("dashboard");
 
-    console.log("SAHABA V3 initialized successfully.");
-  }
+    // تحميل البيانات بعد تشغيل التنقل
+    const db = loadDatabase();
 
-  function getCurrentPage() {
-    return currentPage;
+    if (db) {
+      refreshPages(db);
+      refreshDashboard(db);
+    }
+
+    console.log("SAHABA V3 navigation initialized.");
   }
 
   window.Sahaba.app = {
@@ -193,9 +228,15 @@
     notify: notify,
     openSidebar: openSidebar,
     closeSidebar: closeSidebar,
-    getCurrentPage: getCurrentPage
+    getCurrentPage: function () {
+      return currentPage;
+    }
   };
 
-  document.addEventListener("DOMContentLoaded", setupApp);
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", setupApp);
+  } else {
+    setupApp();
+  }
 
 })();
