@@ -1,0 +1,28 @@
+
+{
+  "id": "./",
+  "name": "SAHABA - إدارة الأعمال",
+  "short_name": "SAHABA",
+  "description": "نظام متكامل لإدارة المبيعات والمشتريات والمخزون والحسابات",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b1120",
+  "theme_color": "#111827",
+  "categories": [
+    "business",
+    "productivity",
+    "finance"
+  ],
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
