@@ -2,9 +2,9 @@
 "use strict";
 
 /* =========================================
-   SAHABA V3
+   SAHABA V4
    Cash Management Engine
-   Corrected Cash & Debt Handling
+   Customer & Supplier Credit System
    ========================================= */
 
 window.Sahaba = window.Sahaba || {};
@@ -17,471 +17,801 @@ window.Sahaba = window.Sahaba || {};
     throw new Error("helpers.js غير محمل");
   }
 
-  function getDB() {
-    return window.Sahaba.database.load();
+  // =========================================
+  // أدوات مساعدة
+  // =========================================
+
+  function getDB(db) {
+    return db || window.Sahaba.database.load();
   }
 
-  function save(db) {
-    window.Sahaba.database.save(db);
+  function save(db, shouldSave) {
+    if (shouldSave) {
+      window.Sahaba.database.save(db);
+    }
+  }
+
+  function number(value) {
+    const result = Number(value);
+    return Number.isFinite(result) ? result : 0;
   }
 
   function round(value) {
-    return H.roundMoney(Number(value) || 0);
+    return Math.round((number(value) + Number.EPSILON) * 100) / 100;
   }
 
-  function amount(value) {
-    return H.positiveNumber(value, "المبلغ");
+  function createId(prefix) {
+    return prefix + "_" + Date.now() + "_" +
+      Math.random().toString(36).slice(2, 8);
   }
 
-  function safeSum(items, callback) {
-    return items.reduce(function (total, item) {
-      const value = Number(callback(item)) || 0;
-      return total + value;
-    }, 0);
+  function validateAmount(amount) {
+    const value = round(amount);
+
+    if (value <= 0) {
+      throw new Error("يجب إدخال مبلغ أكبر من صفر.");
+    }
+
+    return value;
   }
 
   // =========================================
-  // رصيد الخزينة
+  // رصيد الخزنة
   // =========================================
 
   function getBalance(db) {
-    const database = db || getDB();
 
-    const openingCash = Number(
-      database.openingBalances.cash || 0
-    );
+    db = getDB(db);
 
-    const transactions = database.cashTransactions || [];
+    let balance = number(db.openingBalances.cash);
 
-    const balance = transactions.reduce(function (total, item) {
-      const value = Number(item.amount) || 0;
+    db.cashTransactions.forEach(function (item) {
+
+      const amount = number(item.amount);
 
       if (item.direction === "in") {
-        return total + value;
+        balance += amount;
+      } else if (item.direction === "out") {
+        balance -= amount;
       }
 
-      if (item.direction === "out") {
-        return total - value;
-      }
-
-      return total;
-    }, openingCash);
+    });
 
     return round(balance);
+
   }
 
   // =========================================
-  // إضافة حركة نقدية
+  // تسجيل حركة نقدية
   // =========================================
 
   function addMovement(data, db) {
-    const database = db || getDB();
 
-    const value = amount(data.amount);
+    const shouldSave = !db;
+    db = getDB(db);
 
-    if (data.direction !== "in" && data.direction !== "out") {
-      throw new Error("نوع الحركة النقدية غير صحيح");
+    if (!data || typeof data !== "object") {
+      throw new Error("بيانات الحركة غير صحيحة.");
     }
 
-    const description = H.validText(
-      data.description,
-      "وصف الحركة"
-    );
-
-    if (!Array.isArray(database.cashTransactions)) {
-      throw new Error("سجل الخزينة غير صالح");
-    }
+    const amount = validateAmount(data.amount);
 
     if (
-      data.direction === "out" &&
-      getBalance(database) < value
+      data.direction !== "in" &&
+      data.direction !== "out"
     ) {
-      throw new Error("رصيد الخزينة غير كافٍ");
+      throw new Error("اتجاه الحركة النقدية غير صحيح.");
+    }
+
+    if (!data.description) {
+      throw new Error("يجب كتابة وصف الحركة.");
+    }
+
+    if (data.direction === "out" && getBalance(db) < amount) {
+      throw new Error("رصيد الخزنة غير كافٍ.");
     }
 
     const movement = {
-      id: H.createId("CASH"),
-      type: H.validText(data.type, "نوع العملية"),
+      id: createId("CASH"),
+      type: data.type || "other",
       direction: data.direction,
-      amount: value,
-      description,
+      amount: amount,
+      description: String(data.description),
       referenceId: data.referenceId || null,
       referenceType: data.referenceType || null,
-      date: data.date || H.currentDateTime(),
-      createdAt: H.currentDateTime()
+      date: data.date || new Date().toISOString(),
+      createdAt: new Date().toISOString()
     };
 
-    database.cashTransactions.push(movement);
+    db.cashTransactions.push(movement);
 
-    if (!db) {
-      save(database);
-    }
+    save(db, shouldSave);
 
     return movement;
+
   }
 
   // =========================================
   // إضافة رأس مال
   // =========================================
 
-  function addCapital(value, description) {
-    const db = getDB();
+  function addCapital(amount, description, db) {
 
-    const movement = addMovement({
-      type: "capital_injection",
+    return addMovement({
+      type: "capital",
       direction: "in",
-      amount: value,
-      description: description || "إضافة رأس مال جديد"
+      amount: amount,
+      description: description || "إضافة رأس مال"
     }, db);
 
-    save(db);
-
-    return movement;
   }
 
   // =========================================
   // سحب شخصي
   // =========================================
 
-  function addPersonalWithdrawal(value, description) {
-    const db = getDB();
+  function addPersonalWithdrawal(amount, description, db) {
 
-    const movement = addMovement({
+    return addMovement({
       type: "personal_withdrawal",
       direction: "out",
-      amount: value,
-      description: description || "سحب شخصي"
+      amount: amount,
+      description: description || "مسحوبات شخصية"
     }, db);
 
-    save(db);
-
-    return movement;
   }
 
   // =========================================
-  // المصروفات
+  // تسجيل مصروف
   // =========================================
 
-  function addExpense(value, description, category) {
-    const db = getDB();
+  function addExpense(data, db) {
 
-    const expenseAmount = amount(value);
+    const shouldSave = !db;
+    db = getDB(db);
 
-    const expenseDescription = H.validText(
-      description,
-      "وصف المصروف"
-    );
+    const amount = validateAmount(data.amount);
+
+    if (getBalance(db) < amount) {
+      throw new Error("رصيد الخزنة غير كافٍ.");
+    }
 
     const expense = {
-      id: H.createId("EXP"),
-      amount: expenseAmount,
-      description: expenseDescription,
-      category: String(category || "عام"),
-      date: H.currentDateTime(),
-      createdAt: H.currentDateTime()
+      id: createId("EXP"),
+      name: data.name || "مصروف",
+      category: data.category || "عام",
+      amount: amount,
+      notes: data.notes || "",
+      date: data.date || new Date().toISOString(),
+      createdAt: new Date().toISOString()
     };
-
-    const movement = addMovement({
-      type: "expense",
-      direction: "out",
-      amount: expenseAmount,
-      description: expenseDescription,
-      referenceId: expense.id,
-      referenceType: "expense"
-    }, db);
-
-    expense.cashMovementId = movement.id;
 
     db.expenses.push(expense);
 
-    save(db);
+    addMovement({
+      type: "expense",
+      direction: "out",
+      amount: amount,
+      description: expense.name,
+      referenceId: expense.id,
+      referenceType: "expense",
+      date: expense.date
+    }, db);
+
+    save(db, shouldSave);
 
     return expense;
+
   }
 
   // =========================================
-  // حساب مديونية عميل
+  // رصيد العميل المستحق
   // =========================================
 
   function getCustomerDebt(customerId, db) {
-    const database = db || getDB();
 
-    const customer = H.findById(
-      database.customers,
-      customerId
-    );
+    db = getDB(db);
 
-    if (!customer) {
-      throw new Error("العميل غير موجود");
-    }
+    const customers = customerId
+      ? db.customers.filter(function (item) {
+          return item.id === customerId;
+        })
+      : db.customers;
 
-    const sales = database.sales.filter(function (sale) {
-      return sale.customerId === customerId;
+    let totalDebt = 0;
+
+    customers.forEach(function (customer) {
+
+      let debt = number(customer.openingBalance);
+
+      db.sales.forEach(function (sale) {
+
+        if (sale.customerId !== customer.id) return;
+
+        debt += Math.max(
+          0,
+          number(sale.total) - number(sale.paid)
+        );
+
+        const returned = db.salesReturns
+          .filter(function (item) {
+            return item.saleId === sale.id;
+          })
+          .reduce(function (sum, item) {
+            return sum + number(item.total);
+          }, 0);
+
+        debt -= returned;
+
+      });
+
+      const collections = db.collections
+        .filter(function (item) {
+          return item.customerId === customer.id;
+        })
+        .reduce(function (sum, item) {
+          return sum + number(item.amount);
+        }, 0);
+
+      debt -= collections;
+
+      totalDebt += Math.max(0, debt);
+
     });
 
-    const salesTotal = safeSum(
-      sales,
-      sale => sale.total
-    );
+    return round(totalDebt);
 
-    const salesPaid = safeSum(
-      sales,
-      sale => sale.paid
-    );
-
-    const saleIds = new Set(
-      sales.map(sale => sale.id)
-    );
-
-    const returns = safeSum(
-      database.salesReturns.filter(function (item) {
-        return saleIds.has(item.saleId);
-      }),
-      item => item.total
-    );
-
-    const collections = safeSum(
-      database.collections.filter(function (item) {
-        return item.customerId === customerId;
-      }),
-      item => item.amount
-    );
-
-    return round(Math.max(
-      0,
-      salesTotal - salesPaid - returns - collections
-    ));
   }
 
   // =========================================
   // تحصيل من عميل
   // =========================================
 
-  function collectFromCustomer(data) {
-    const db = getDB();
+  function collectFromCustomer(customerId, amount, db) {
 
-    const customer = H.findById(
-      db.customers,
-      data.customerId
-    );
+    const shouldSave = !db;
+    db = getDB(db);
+
+    const customer = db.customers.find(function (item) {
+      return item.id === customerId;
+    });
 
     if (!customer) {
-      throw new Error("العميل غير موجود");
+      throw new Error("العميل غير موجود.");
     }
 
-    const value = amount(data.amount);
-    const availableDebt = getCustomerDebt(customer.id, db);
+    amount = validateAmount(amount);
 
-    if (value > availableDebt) {
-      throw new Error(
-        "المبلغ أكبر من مديونية العميل المتبقية: " +
-        availableDebt
-      );
+    const debt = getCustomerDebt(customerId, db);
+
+    if (amount > debt) {
+      throw new Error("المبلغ أكبر من مديونية العميل.");
     }
 
     const collection = {
-      id: H.createId("COL"),
-      customerId: customer.id,
-      customerName: customer.name,
-      amount: value,
-      notes: String(data.notes || ""),
-      date: H.currentDateTime(),
-      createdAt: H.currentDateTime()
+      id: createId("COL"),
+      customerId: customerId,
+      customerName: customer.name || "",
+      amount: amount,
+      date: new Date().toISOString(),
+      createdAt: new Date().toISOString()
     };
-
-    const movement = addMovement({
-      type: "customer_collection",
-      direction: "in",
-      amount: value,
-      description: "تحصيل من العميل: " + customer.name,
-      referenceId: collection.id,
-      referenceType: "collection",
-      date: collection.date
-    }, db);
-
-    collection.cashMovementId = movement.id;
 
     db.collections.push(collection);
 
-    save(db);
+    addMovement({
+      type: "customer_collection",
+      direction: "in",
+      amount: amount,
+      description: "تحصيل من العميل: " + customer.name,
+      referenceId: customerId,
+      referenceType: "customer",
+      date: collection.date
+    }, db);
+
+    save(db, shouldSave);
 
     return collection;
+
   }
 
   // =========================================
-  // حساب مديونية مورد
+  // رصيد العميل الدائن
+  // =========================================
+
+  function getCustomerCredit(customerId, db) {
+
+    db = getDB(db);
+
+    return round(
+      db.customerCredits
+        .filter(function (item) {
+          return (
+            item.customerId === customerId &&
+            item.status !== "cancelled"
+          );
+        })
+        .reduce(function (sum, item) {
+          return sum + Math.max(0, number(item.remaining));
+        }, 0)
+    );
+
+  }
+
+  // =========================================
+  // إضافة رصيد دائن للعميل
+  // =========================================
+
+  function addCustomerCredit(customerId, amount, referenceId, db) {
+
+    const shouldSave = !db;
+    db = getDB(db);
+
+    const customer = db.customers.find(function (item) {
+      return item.id === customerId;
+    });
+
+    if (!customer) {
+      throw new Error("العميل غير موجود.");
+    }
+
+    amount = validateAmount(amount);
+
+    const credit = {
+      id: createId("CC"),
+      customerId: customerId,
+      customerName: customer.name || "",
+      amount: amount,
+      remaining: amount,
+      referenceId: referenceId || null,
+      status: "active",
+      date: new Date().toISOString(),
+      createdAt: new Date().toISOString()
+    };
+
+    db.customerCredits.push(credit);
+
+    save(db, shouldSave);
+
+    return credit;
+
+  }
+
+  // =========================================
+  // رد رصيد دائن للعميل
+  // =========================================
+
+  function refundCustomerCredit(customerId, amount, db) {
+
+    const shouldSave = !db;
+    db = getDB(db);
+
+    const customer = db.customers.find(function (item) {
+      return item.id === customerId;
+    });
+
+    if (!customer) {
+      throw new Error("العميل غير موجود.");
+    }
+
+    amount = validateAmount(amount);
+
+    const available = getCustomerCredit(customerId, db);
+
+    if (amount > available) {
+      throw new Error("المبلغ أكبر من رصيد العميل الدائن.");
+    }
+
+    if (getBalance(db) < amount) {
+      throw new Error("رصيد الخزنة غير كافٍ لرد المبلغ.");
+    }
+
+    let remainingToRefund = amount;
+
+    db.customerCredits.forEach(function (credit) {
+
+      if (
+        credit.customerId !== customerId ||
+        remainingToRefund <= 0
+      ) {
+        return;
+      }
+
+      const availableCredit = Math.max(
+        0,
+        number(credit.remaining)
+      );
+
+      const deduction = Math.min(
+        availableCredit,
+        remainingToRefund
+      );
+
+      credit.remaining = round(
+        availableCredit - deduction
+      );
+
+      if (credit.remaining <= 0) {
+        credit.remaining = 0;
+        credit.status = "settled";
+      }
+
+      remainingToRefund = round(
+        remainingToRefund - deduction
+      );
+
+    });
+
+    addMovement({
+      type: "customer_credit_refund",
+      direction: "out",
+      amount: amount,
+      description: "رد رصيد دائن للعميل: " + customer.name,
+      referenceId: customerId,
+      referenceType: "customer",
+      date: new Date().toISOString()
+    }, db);
+
+    save(db, shouldSave);
+
+    return {
+      success: true,
+      amount: amount,
+      remainingCredit: getCustomerCredit(customerId, db)
+    };
+
+  }
+
+  // =========================================
+  // رصيد المورد المستحق
   // =========================================
 
   function getSupplierDebt(supplierId, db) {
-    const database = db || getDB();
 
-    const supplier = H.findById(
-      database.suppliers,
-      supplierId
-    );
+    db = getDB(db);
 
-    if (!supplier) {
-      throw new Error("المورد غير موجود");
-    }
+    const suppliers = supplierId
+      ? db.suppliers.filter(function (item) {
+          return item.id === supplierId;
+        })
+      : db.suppliers;
 
-    const purchases = database.purchases.filter(function (purchase) {
-      return purchase.supplierId === supplierId;
+    let totalDebt = 0;
+
+    suppliers.forEach(function (supplier) {
+
+      let debt = number(supplier.openingBalance);
+
+      db.purchases.forEach(function (purchase) {
+
+        if (purchase.supplierId !== supplier.id) return;
+
+        debt += Math.max(
+          0,
+          number(purchase.total) - number(purchase.paid)
+        );
+
+        const returned = db.purchaseReturns
+          .filter(function (item) {
+            return item.purchaseId === purchase.id;
+          })
+          .reduce(function (sum, item) {
+            return sum + number(item.total);
+          }, 0);
+
+        debt -= returned;
+
+      });
+
+      const payments = db.cashTransactions
+        .filter(function (item) {
+          return (
+            item.type === "supplier_payment" &&
+            item.referenceId === supplier.id &&
+            item.direction === "out"
+          );
+        })
+        .reduce(function (sum, item) {
+          return sum + number(item.amount);
+        }, 0);
+
+      debt -= payments;
+
+      totalDebt += Math.max(0, debt);
+
     });
 
-    const purchasesTotal = safeSum(
-      purchases,
-      item => item.total
-    );
+    return round(totalDebt);
 
-    const purchasesPaid = safeSum(
-      purchases,
-      item => item.paid
-    );
-
-    const purchaseIds = new Set(
-      purchases.map(item => item.id)
-    );
-
-    const returns = safeSum(
-      database.purchaseReturns.filter(function (item) {
-        return purchaseIds.has(item.purchaseId);
-      }),
-      item => item.total
-    );
-
-    const payments = safeSum(
-      database.cashTransactions.filter(function (item) {
-        return item.type === "supplier_payment" &&
-          item.referenceId === supplierId;
-      }),
-      item => item.amount
-    );
-
-    return round(Math.max(
-      0,
-      purchasesTotal - purchasesPaid - returns - payments
-    ));
   }
 
   // =========================================
-  // دفع مبلغ لمورد
+  // سداد مورد
   // =========================================
 
-  function paySupplier(data) {
-    const db = getDB();
+  function paySupplier(supplierId, amount, db) {
 
-    const supplier = H.findById(
-      db.suppliers,
-      data.supplierId
-    );
+    const shouldSave = !db;
+    db = getDB(db);
+
+    const supplier = db.suppliers.find(function (item) {
+      return item.id === supplierId;
+    });
 
     if (!supplier) {
-      throw new Error("المورد غير موجود");
+      throw new Error("المورد غير موجود.");
     }
 
-    const value = amount(data.amount);
-    const availableDebt = getSupplierDebt(supplier.id, db);
+    amount = validateAmount(amount);
 
-    if (value > availableDebt) {
-      throw new Error(
-        "المبلغ أكبر من مديونية المورد المتبقية: " +
-        availableDebt
-      );
+    const debt = getSupplierDebt(supplierId, db);
+
+    if (amount > debt) {
+      throw new Error("المبلغ أكبر من مديونية المورد.");
     }
 
     const movement = addMovement({
       type: "supplier_payment",
       direction: "out",
-      amount: value,
-      description: "دفع للمورد: " + supplier.name,
-      referenceId: supplier.id,
-      referenceType: "supplier"
+      amount: amount,
+      description: "سداد للمورد: " + supplier.name,
+      referenceId: supplierId,
+      referenceType: "supplier",
+      date: new Date().toISOString()
     }, db);
 
-    save(db);
+    save(db, shouldSave);
 
     return movement;
+
   }
 
   // =========================================
-  // إيراد نقدي آخر
+  // رصيد المورد الدائن
   // =========================================
 
-  function addOtherIncome(value, description) {
-    const db = getDB();
+  function getSupplierCredit(supplierId, db) {
 
-    const movement = addMovement({
+    db = getDB(db);
+
+    return round(
+      db.supplierCredits
+        .filter(function (item) {
+          return (
+            item.supplierId === supplierId &&
+            item.status !== "cancelled"
+          );
+        })
+        .reduce(function (sum, item) {
+          return sum + Math.max(0, number(item.remaining));
+        }, 0)
+    );
+
+  }
+
+  // =========================================
+  // إضافة رصيد دائن عند المورد
+  // =========================================
+
+  function addSupplierCredit(supplierId, amount, referenceId, db) {
+
+    const shouldSave = !db;
+    db = getDB(db);
+
+    const supplier = db.suppliers.find(function (item) {
+      return item.id === supplierId;
+    });
+
+    if (!supplier) {
+      throw new Error("المورد غير موجود.");
+    }
+
+    amount = validateAmount(amount);
+
+    const credit = {
+      id: createId("SC"),
+      supplierId: supplierId,
+      supplierName: supplier.name || "",
+      amount: amount,
+      remaining: amount,
+      referenceId: referenceId || null,
+      status: "active",
+      date: new Date().toISOString(),
+      createdAt: new Date().toISOString()
+    };
+
+    db.supplierCredits.push(credit);
+
+    save(db, shouldSave);
+
+    return credit;
+
+  }
+
+  // =========================================
+  // استلام رصيد دائن من المورد
+  // =========================================
+
+  function receiveSupplierCredit(supplierId, amount, db) {
+
+    const shouldSave = !db;
+    db = getDB(db);
+
+    const supplier = db.suppliers.find(function (item) {
+      return item.id === supplierId;
+    });
+
+    if (!supplier) {
+      throw new Error("المورد غير موجود.");
+    }
+
+    amount = validateAmount(amount);
+
+    const available = getSupplierCredit(supplierId, db);
+
+    if (amount > available) {
+      throw new Error("المبلغ أكبر من رصيد المورد الدائن.");
+    }
+
+    let remainingToReceive = amount;
+
+    db.supplierCredits.forEach(function (credit) {
+
+      if (
+        credit.supplierId !== supplierId ||
+        remainingToReceive <= 0
+      ) {
+        return;
+      }
+
+      const availableCredit = Math.max(
+        0,
+        number(credit.remaining)
+      );
+
+      const deduction = Math.min(
+        availableCredit,
+        remainingToReceive
+      );
+
+      credit.remaining = round(
+        availableCredit - deduction
+      );
+
+      if (credit.remaining <= 0) {
+        credit.remaining = 0;
+        credit.status = "settled";
+      }
+
+      remainingToReceive = round(
+        remainingToReceive - deduction
+      );
+
+    });
+
+    addMovement({
+      type: "supplier_credit_received",
+      direction: "in",
+      amount: amount,
+      description: "استرداد رصيد من المورد: " + supplier.name,
+      referenceId: supplierId,
+      referenceType: "supplier",
+      date: new Date().toISOString()
+    }, db);
+
+    save(db, shouldSave);
+
+    return {
+      success: true,
+      amount: amount,
+      remainingCredit: getSupplierCredit(supplierId, db)
+    };
+
+  }
+
+  // =========================================
+  // دخل آخر
+  // =========================================
+
+  function addOtherIncome(amount, description, db) {
+
+    return addMovement({
       type: "other_income",
       direction: "in",
-      amount: value,
-      description: H.validText(description, "وصف الإيراد")
+      amount: amount,
+      description: description || "دخل آخر"
     }, db);
 
-    save(db);
-
-    return movement;
   }
 
   // =========================================
-  // سجل الخزينة
+  // سجل الحركات النقدية
   // =========================================
 
   function getCashHistory(db) {
-    const database = db || getDB();
 
-    return H.sortNewest(
-      database.cashTransactions,
-      "date"
-    );
+    db = getDB(db);
+
+    return db.cashTransactions.slice().sort(function (a, b) {
+
+      return new Date(b.date) - new Date(a.date);
+
+    });
+
   }
 
   // =========================================
-  // تقرير الخزينة
+  // تقرير الخزنة
   // =========================================
 
   function getCashReport(db) {
-    const database = db || getDB();
 
-    const transactions = database.cashTransactions || [];
+    db = getDB(db);
 
-    const totalIn = round(safeSum(
-      transactions.filter(item => item.direction === "in"),
-      item => item.amount
-    ));
+    let totalIn = 0;
+    let totalOut = 0;
 
-    const totalOut = round(safeSum(
-      transactions.filter(item => item.direction === "out"),
-      item => item.amount
-    ));
+    db.cashTransactions.forEach(function (item) {
+
+      if (item.direction === "in") {
+        totalIn += number(item.amount);
+      } else if (item.direction === "out") {
+        totalOut += number(item.amount);
+      }
+
+    });
 
     return {
-      openingCash: Number(
-        database.openingBalances.cash || 0
-      ),
-      totalIn,
-      totalOut,
-      currentBalance: getBalance(database),
-      transactionsCount: transactions.length
+      openingBalance: round(db.openingBalances.cash),
+      totalIn: round(totalIn),
+      totalOut: round(totalOut),
+      currentBalance: getBalance(db)
     };
+
   }
 
   // =========================================
-  // إتاحة وظائف الخزينة
+  // واجهة المحرك
   // =========================================
 
   window.Sahaba.cash = {
-    getBalance,
-    addMovement,
-    addCapital,
-    addPersonalWithdrawal,
-    addExpense,
-    getCustomerDebt,
-    collectFromCustomer,
-    getSupplierDebt,
-    paySupplier,
-    addOtherIncome,
-    getCashHistory,
-    getCashReport
+
+    getBalance: getBalance,
+
+    addMovement: addMovement,
+
+    addCapital: addCapital,
+
+    addPersonalWithdrawal: addPersonalWithdrawal,
+
+    addExpense: addExpense,
+
+    getCustomerDebt: getCustomerDebt,
+
+    collectFromCustomer: collectFromCustomer,
+
+    getCustomerCredit: getCustomerCredit,
+
+    addCustomerCredit: addCustomerCredit,
+
+    refundCustomerCredit: refundCustomerCredit,
+
+    getSupplierDebt: getSupplierDebt,
+
+    paySupplier: paySupplier,
+
+    getSupplierCredit: getSupplierCredit,
+
+    addSupplierCredit: addSupplierCredit,
+
+    receiveSupplierCredit: receiveSupplierCredit,
+
+    addOtherIncome: addOtherIncome,
+
+    getCashHistory: getCashHistory,
+
+    getCashReport: getCashReport
+
   };
 
 })();
