@@ -2,9 +2,9 @@
 "use strict";
 
 /* =========================================
-   SAHABA V3
+   SAHABA V4
    Backup & Restore Module
-   Corrected & Protected Version
+   V3 + V4 Compatibility
    ========================================= */
 
 (function () {
@@ -13,6 +13,7 @@
 
   const database = window.Sahaba.database;
 
+  const BACKUP_VERSION = 4;
   const MAX_FILE_SIZE = 10 * 1024 * 1024;
 
   // =========================================
@@ -31,7 +32,7 @@
 
       const backup = {
         app: "SAHABA",
-        version: 3,
+        version: BACKUP_VERSION,
         exportedAt: new Date().toISOString(),
         data: db
       };
@@ -44,7 +45,6 @@
       );
 
       const url = URL.createObjectURL(blob);
-
       const link = document.createElement("a");
 
       const date = new Date().toISOString().slice(0, 10);
@@ -62,7 +62,7 @@
 
       return {
         success: true,
-        message: "تم إنشاء ملف النسخة الاحتياطية."
+        message: "تم إنشاء النسخة الاحتياطية بنجاح."
       };
 
     } catch (error) {
@@ -71,7 +71,8 @@
 
       return {
         success: false,
-        message: error.message || "تعذر إنشاء النسخة الاحتياطية."
+        message: error.message ||
+          "تعذر إنشاء النسخة الاحتياطية."
       };
 
     }
@@ -79,7 +80,7 @@
   }
 
   // =========================================
-  // التحقق من سلامة النسخة
+  // التحقق من النسخة الاحتياطية
   // =========================================
 
   function validateBackup(backup) {
@@ -96,8 +97,14 @@
       throw new Error("الملف لا يخص برنامج SAHABA.");
     }
 
-    if (backup.version !== 3) {
-      throw new Error("إصدار النسخة الاحتياطية غير متوافق.");
+    const backupVersion = Number(backup.version);
+
+    if (
+      !Number.isInteger(backupVersion) ||
+      backupVersion < 3 ||
+      backupVersion > BACKUP_VERSION
+    ) {
+      throw new Error("إصدار النسخة الاحتياطية غير مدعوم.");
     }
 
     const data = backup.data;
@@ -110,7 +117,22 @@
       throw new Error("بيانات النسخة الاحتياطية غير موجودة.");
     }
 
-    // المصفوفات المطلوبة
+    const dataVersion = Number(data.version || backupVersion);
+
+    if (
+      dataVersion < 3 ||
+      dataVersion > BACKUP_VERSION
+    ) {
+      throw new Error("إصدار قاعدة البيانات غير متوافق.");
+    }
+
+    if (
+      backupVersion !== dataVersion &&
+      !(backupVersion === 3 && dataVersion === 4)
+    ) {
+      throw new Error("يوجد تعارض بين إصدار النسخة والبيانات.");
+    }
+
     const requiredArrays = [
       "products",
       "customers",
@@ -147,7 +169,19 @@
 
     });
 
-    // الأرصدة الافتتاحية كائن وليست مصفوفة
+    // حقول V4
+    if (dataVersion >= 4) {
+
+      ["customerCredits", "supplierCredits"].forEach(function (key) {
+
+        if (!Array.isArray(data[key])) {
+          throw new Error("بيانات غير صحيحة داخل: " + key);
+        }
+
+      });
+
+    }
+
     const balances = data.openingBalances;
 
     if (
@@ -158,15 +192,13 @@
       throw new Error("الأرصدة الافتتاحية غير صحيحة.");
     }
 
-    const balanceKeys = [
+    [
       "cash",
       "capital",
       "customers",
       "suppliers",
       "inventory"
-    ];
-
-    balanceKeys.forEach(function (key) {
+    ].forEach(function (key) {
 
       const value = Number(balances[key]);
 
@@ -178,7 +210,6 @@
 
     });
 
-    // الإعدادات
     if (
       !data.settings ||
       typeof data.settings !== "object" ||
@@ -186,6 +217,16 @@
     ) {
       throw new Error("إعدادات النسخة الاحتياطية غير صحيحة.");
     }
+
+    // فحص إضافي باستخدام محرك قاعدة البيانات
+    if (
+      !database ||
+      typeof database.migrate !== "function"
+    ) {
+      throw new Error("محرك ترقية قاعدة البيانات غير متاح.");
+    }
+
+    database.migrate(data);
 
     return true;
 
@@ -217,13 +258,13 @@
         throw new Error("الملف ليس بصيغة JSON صحيحة.");
       }
 
-      // التحقق قبل لمس البيانات الحالية
+      // التحقق والترقية قبل لمس البيانات الحالية
       validateBackup(backup);
 
       const confirmed = window.confirm(
         "تحذير مهم:\n\n" +
-        "استعادة النسخة الاحتياطية ستستبدل جميع البيانات الحالية.\n\n" +
-        "تأكد أنك أنشأت نسخة احتياطية من بياناتك الحالية قبل المتابعة.\n\n" +
+        "استعادة النسخة الاحتياطية ستستبدل البيانات الحالية.\n\n" +
+        "تأكد من الاحتفاظ بنسخة من بياناتك الحالية.\n\n" +
         "هل تريد الاستمرار؟"
       );
 
@@ -236,10 +277,10 @@
 
       }
 
-      // حفظ البيانات بعد نجاح جميع الاختبارات
-      database.save(backup.data);
+      const restoredDB = database.migrate(backup.data);
 
-      // إبلاغ التطبيق بنجاح الاستعادة
+      database.save(restoredDB);
+
       window.dispatchEvent(
         new CustomEvent("sahaba:database-restored")
       );
